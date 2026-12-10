@@ -56,6 +56,7 @@ async function initPlayerHome(user) {
   pgid('playerName').textContent = player ? player.prenom + ' ' + player.nom : user.email;
 
   await showSessionsList();
+  if (mustChangePassword(user)) showChangePasswordModal(true);
 }
 
 /* ── Tableau de bord joueur ───────────────────────────────────────────────── */
@@ -1158,4 +1159,87 @@ function showPlayerTab(tab) {
     if (mc) mc.style.display = 'none';
     if (sp) { sp.style.display = ''; renderSuiviSocioPro(window._spPlayerAuthId); }
   }
+}
+
+/* ── Mot de passe joueur ──────────────────────────────────────────────────────
+   Le joueur choisit son propre mot de passe (enregistré dans Supabase Auth).
+   Si le coach a posé user_metadata.must_change_password = true (mot de passe
+   provisoire), la fenêtre s'ouvre seule à la connexion et ne peut pas être fermée. */
+function mustChangePassword(user) {
+  return user?.user_metadata?.must_change_password === true;
+}
+
+function showChangePasswordModal(forced = false) {
+  if (pgid('pwdModal')) return;
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.id = 'pwdModal';
+  overlay.innerHTML = `
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 class="modal-title">${forced ? 'Choisis ton mot de passe' : 'Changer mon mot de passe'}</h3>
+        ${forced ? '' : `<button class="modal-close" onclick="closePasswordModal()">✕</button>`}
+      </div>
+      <form id="pwdForm" onsubmit="submitNewPassword(event, ${forced})">
+        ${forced ? `<p class="form-hint" style="margin-bottom:12px">Ton coach t'a donné un mot de passe provisoire. Choisis-en un à toi : c'est celui que tu utiliseras pour te connecter.</p>` : ''}
+        <div class="form-group">
+          <label class="form-label">Nouveau mot de passe <span class="required">*</span></label>
+          <div class="input-pwd-wrap">
+            <input class="form-input" name="password" type="password" autocomplete="new-password" required minlength="6" placeholder="6 caractères minimum">
+            <button type="button" class="btn-pwd-toggle" onclick="togglePwd(this)">Voir</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Confirme le mot de passe <span class="required">*</span></label>
+          <div class="input-pwd-wrap">
+            <input class="form-input" name="confirm" type="password" autocomplete="new-password" required minlength="6">
+            <button type="button" class="btn-pwd-toggle" onclick="togglePwd(this)">Voir</button>
+          </div>
+        </div>
+        <p class="form-error" id="pwdError" style="display:none"></p>
+        <div class="modal-actions">
+          ${forced ? '' : `<button type="button" class="btn btn-secondary" onclick="closePasswordModal()">Annuler</button>`}
+          <button type="submit" class="btn btn-primary" id="pwdBtn">Enregistrer</button>
+        </div>
+      </form>
+    </div>`;
+  document.body.appendChild(overlay);
+  if (!forced) overlay.addEventListener('click', e => { if (e.target === overlay) closePasswordModal(); });
+  overlay.querySelector('[name="password"]').focus();
+}
+
+function closePasswordModal() {
+  pgid('pwdModal')?.remove();
+}
+
+async function submitNewPassword(e, forced) {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const password = fd.get('password');
+  const errEl = pgid('pwdError');
+  const btn = pgid('pwdBtn');
+  const fail = msg => { errEl.textContent = msg; errEl.style.display = 'block'; };
+  errEl.style.display = 'none';
+
+  if (password.length < 6) return fail('6 caractères minimum.');
+  if (password !== fd.get('confirm')) return fail('Les deux mots de passe ne sont pas identiques.');
+
+  btn.disabled = true;
+  btn.textContent = 'Enregistrement…';
+  const { error } = await window.supabaseClient.auth.updateUser({
+    password,
+    data: { must_change_password: false }
+  });
+  if (error) {
+    btn.disabled = false;
+    btn.textContent = 'Enregistrer';
+    const code = (error.code || error.message || '').toLowerCase();
+    if (code.includes('same_password') || code.includes('different from the old')) {
+      return fail(forced ? 'Choisis un mot de passe différent de celui donné par ton coach.' : 'Choisis un mot de passe différent de l\'actuel.');
+    }
+    if (code.includes('weak_password') || code.includes('at least')) return fail('Mot de passe trop faible : 6 caractères minimum.');
+    return fail('Erreur : ' + (error.message || 'réessaie dans un instant.'));
+  }
+  closePasswordModal();
+  showToast('✅ Mot de passe enregistré');
 }
